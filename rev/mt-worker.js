@@ -13,7 +13,7 @@ self.addEventListener('message', function boot(e) {
     X.mt_stack(m.top); X.mt_thread(m.tls, m.id);   // (id: the busy marks' owner, Praline)
     self.REVERSI_WX = Object.assign({}, X, { memory: m.mem });   // engine.js reads WX.memory
     self.REVERSI_SPLIT = m.ctl;
-    importScripts('engine.js');
+    importScripts('engine.js' + ((self.location && self.location.search) || ''));   // (the same ?v= as this file)
   } catch (err) { self.postMessage({ type: 'mtready', error: String(err && err.message || err) }); return; }
   const id = m.id, ctl = m.ctl, cnt = m.cnt, R = self.ReversiEngine;
   self.addEventListener('message', e => { if (e.data && e.data.type === 'levels') self.postMessage({ type: 'levels', levels: R.LEVELS }); });   // (as rev-worker.js)

@@ -13,6 +13,9 @@
 (function (root) {
   'use strict';
   const EMPTY = 0, BLACK = 1, WHITE = 2;
+  // this release of the files: added to their URLs in a browser (?v=…) so that a cached older file is never mixed with newer
+  // ones (GitHub Pages caches for 10 minutes). Raise it whenever any file of rev/ changes.
+  const VERSION = '2026.12.09.3';
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
   // ------------------------------------------------------------------ rules
@@ -85,12 +88,12 @@
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   async function loadBytes(base, name) {
     if (NODE) return new Uint8Array(await require('fs').promises.readFile(require('path').resolve(base || __dirname, name)));
-    const r = await fetch(base + name); if (!r.ok) throw new Error(name + ': ' + r.status);
+    const r = await fetch(base + name + '?v=' + VERSION); if (!r.ok) throw new Error(name + ': ' + r.status);
     return new Uint8Array(await r.arrayBuffer());
   }
   // a Web Worker, or in Node a worker thread running the same script (node-worker.js gives it self / postMessage / importScripts)
   function startWorker(base, script) {
-    if (!NODE) return new Worker(base + script);
+    if (!NODE) return new Worker(base + script + '?v=' + VERSION);
     const { Worker: NW } = require('worker_threads'), path = require('path');
     const t = new NW(path.join(base ? path.resolve(base) : __dirname, 'node-worker.js'), { workerData: { script } });
     const w = { onmessage: null, onerror: null, _ls: [],
@@ -143,7 +146,7 @@
         }
         if (!this.worker) await this._startOne();
         this._wz = null;
-        this.levels = (await ask(this.worker, { type: 'levels' }, 'levels')).levels;   // (the PRO settings' defaults)
+        this.levels = await ask(this.worker, { type: 'levels' }, 'levels', 10000).then(m => m.levels, () => null);   // (the PRO settings' defaults)
       })();
       this._ready.catch(() => { this._ready = null; });
       return this._ready;
@@ -214,9 +217,11 @@
         const hs = useMT ? this._helpers.slice(0, nt - 1) : [], t0 = now();
         this._cur = { id, ponder: !!ponder };
         let left = hs.length, hNodes = 0, hDone = Promise.resolve();
+        // (the lead is engine_mt.wasm even when it reads alone: the stop flag that ended the last job is cleared before every job —
+        // left set, the lead's search was cut at once and engine.js, which does not expect that outside the threads' jobs, failed)
+        if (this._X) { Atomics.store(this._ctl, 0, 0); this._X.mt_stop(0); this._cnt.fill(0); }
         if (useMT) {
           const X = this._X, ctl = this._ctl;
-          Atomics.store(ctl, 0, 0); X.mt_stop(0); this._cnt.fill(0);
           const help = { type: 'help', job: id, cells: Array.from(board), toMove, cfg: helpCfg(type, o) };
           hDone = new Promise(res => hs.forEach(h => {
             const f = e => { const m = e.data; if (m && m.type === 'done' && m.job === id) { h.removeEventListener('message', f); hNodes += m.nodes || 0; if (--left === 0) res(); } };
@@ -295,7 +300,7 @@
       this.worker = null; this._helpers = []; this._X = null; this._ctl = null; this._cnt = null; this.threads = 0;
     }
   }
-  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, LEVELS: 36, MT_MIN_LEVEL, canShare, maxThreads, perfThreads, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
+  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, VERSION, LEVELS: 36, MT_MIN_LEVEL, canShare, maxThreads, perfThreads, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
   root.PralineRev = PralineRev;
   if (typeof module !== 'undefined' && module.exports) module.exports = PralineRev;
 })(typeof self !== 'undefined' ? self : globalThis);
