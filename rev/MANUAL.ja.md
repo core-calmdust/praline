@@ -1,19 +1,22 @@
 # Praline REV — マニュアル
 
-**Praline REV** は、ゲームサイト [core-calmdust.github.io/aicoding](https://core-calmdust.github.io/aicoding/reversi/) のリバーシ（オセロ）の思考エンジンを、単体で使えるように切り出したものです。Webページ・ゲーム・道具に強いリバーシAIを組み込めます。最近のブラウザ（Web Worker 上の WebAssembly）と Node.js で動き、サーバーも依存ライブラリも要りません。
+**Praline REV** は、ゲームサイト [core-calmdust.github.io/aicoding](https://core-calmdust.github.io/aicoding/reversi/) のリバーシ（オセロ）の思考エンジンを、単体で使えるように切り出したものです。Webページ・ゲーム・道具に強いリバーシAIを組み込めます。最近のブラウザ（Web Worker 上の WebAssembly）と Node.js で、1スレッドでも複数スレッドでも動き、サーバーも依存ライブラリも要りません。
+
+**デモの盤で遊ぶ：[https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/)**
 
 English manual: [MANUAL.md](MANUAL.md)
 
 - [中身](#中身)
 - [すぐ使う](#すぐ使う)
 - [盤の表し方](#盤の表し方)
-- [ブラウザの API（`praline-rev.js`）](#ブラウザの-apipraline-revjs)
-- [Node.js の API（`node.js`）](#nodejs-の-apinodejs)
+- [API（`praline-rev.js`）](#apipraline-revjs)
+- [Node.js の同期の API（`node.js`）](#nodejs-の同期の-apinodejs)
 - [`think` の指定と結果](#think-の指定と結果)
 - [`analyze`](#analyze)
 - [レベル](#レベル)
 - [持ち時間で打つ](#持ち時間で打つ)
-- [速さ・メモリ・スレッド](#速さメモリスレッド)
+- [スレッド](#スレッド)
+- [速さとメモリ](#速さとメモリ)
 - [WebAssembly のビルド](#webassembly-のビルド)
 - [強さ](#強さ)
 - [ライセンスと謝辞](#ライセンスと謝辞)
@@ -33,21 +36,23 @@ English manual: [MANUAL.md](MANUAL.md)
 | ファイル | |
 |---|---|
 | `engine.js` | エンジン本体：API・レベル・持ち時間・定石・Worker のメッセージ。Web Worker のスクリプトとしても Node のモジュールとしても動く |
-| `engine.c` | C で書いた探索の中心部。`engine.wasm`（と、同じものを base64 にした Worker 用の `engine-wasm.js`）にビルドする |
+| `engine.c` | C で書いた探索の中心部。`engine.wasm`（と、同じものを base64 にした Worker 用の `engine-wasm.js`）と、複数スレッド用の `engine_mt.wasm` にビルドする |
 | `weights.bin.gz` | 評価のネット（9.6MB） |
 | `book.bin` | 定石 |
-| `praline-rev.js` | **ブラウザ用のつなぎ**：エンジンを Worker で動かし Promise で返す。ゲームのルールの関数（素の JavaScript）も入っている |
-| `node.js` | **Node.js 用のつなぎ**：全部を読み込んで `think`／`analyze` を出す |
+| `praline-rev.js` | **つなぎ**（ブラウザと Node.js 共通）：エンジンを Worker で動かし Promise で返す。使えるところでは複数スレッド。ゲームのルールの関数（素の JavaScript）も入っている |
+| `mt-worker.js`・`node-worker.js` | `praline-rev.js` が使う：複数スレッドの探索の1スレッド分／Node の `worker_threads` の上に Web Worker の API を用意するもの |
+| `coi-sw.js` | ヘッダを送れない配信先で、ページをクロスオリジン分離にする（スレッドに必要）service worker |
+| `node.js` | **Node.js 用の同期のつなぎ**（1スレッド）：全部を読み込んで `think`／`analyze` を出す |
 | `demo/index.html` | エンジンと対局できる簡易の盤。`praline-rev.js` の使い方の例 |
 | `examples/` | `node-play.js`（2つのレベルの対局）、`node-analyze.js`（全部の手の評価値） |
 | `build.sh` | `engine.c` から WebAssembly を作り直す |
-| `../shared/praline/` | Praline の共通の C ヘッダ（複数スレッドの仕組み。複数スレッド版のビルドでだけ使われる） |
+| `../shared/praline/` | Praline の共通の C ヘッダ（複数スレッドの仕組み。`engine_mt.wasm` に入る） |
 
 ## すぐ使う
 
 ### ブラウザで
 
-`rev/` フォルダをサイトに置き、HTTP(S) で配信してください（Web Worker は `file://` からは起動できません）。手元でデモを試すには：
+デモの盤は [https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/) で遊べます。`rev/` フォルダをサイトに置き、HTTP(S) で配信してください（Web Worker は `file://` からは起動できません）。手元でデモを試すには：
 
 ```sh
 cd praline            # このリポジトリ
@@ -60,7 +65,7 @@ python3 -m http.server 8000
 ```html
 <script src="rev/praline-rev.js"></script>
 <script>
-  const ai = new PralineRev({ base: 'rev/' });      // engine.js・engine-wasm.js・weights.bin.gz・book.bin のあるフォルダ
+  const ai = new PralineRev({ base: 'rev/' });      // rev/ のファイルのあるフォルダ
   ai.ready().then(async () => {
     let board = PralineRev.initialBoard();
     const r = await ai.think(board, PralineRev.BLACK, { level: 24 });
@@ -76,6 +81,16 @@ python3 -m http.server 8000
 node rev/examples/node-play.js 20 28         # Lv.20（黒）対 Lv.28（白）
 node rev/examples/node-analyze.js f5d6c3d3   # その局面の全部の手と評価値
 ```
+
+```js
+const PralineRev = require('./rev/praline-rev.js');   // ブラウザと同じ API。全部のコア（8まで）で読む
+const ai = new PralineRev();                          // （async 関数の中で）
+const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 32 });
+console.log(PralineRev.squareName(r.move), r.score, r.threads);
+ai.terminate();                                       // （呼ばなくても、スレッドがプログラムの終了を止めることはない）
+```
+
+1スレッドで同期的に使うなら：
 
 ```js
 const rev = require('./rev/node.js');
@@ -100,11 +115,19 @@ console.log(rev.squareName(r.move), r.score, r.depth);
 | `play(board, color, sq)` | 打ったあとの新しい盤（打てない手なら例外） |
 | `opponent(color)`、`count(board)` → `{ black, white, empty }`、`isGameOver(board)` | |
 
-## ブラウザの API（`praline-rev.js`）
+## API（`praline-rev.js`）
+
+ブラウザ（`<script src="rev/praline-rev.js">` → `PralineRev`）でも Node.js（`require('./rev/praline-rev.js')`）でも同じです。
 
 ```js
-const ai = new PralineRev({ base: 'rev/', book: true });
+const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 ```
+
+| 指定 | |
+|---|---|
+| `base` | `rev/` のファイルのあるフォルダ。ブラウザでは URL、Node ではパス（省略時は `praline-rev.js` のあるフォルダ） |
+| `book` | `false`：定石を使わない |
+| `threads` | `'auto'`（省略時。全部のコア、8まで）か数。`1` は1スレッド。スレッドには共有メモリが必要で、Node では常に使えます。ブラウザではクロスオリジン分離されたページだけです（[スレッド](#スレッド)）。使えないところでは1スレッドになります |
 
 | | |
 |---|---|
@@ -112,12 +135,14 @@ const ai = new PralineRev({ base: 'rev/', book: true });
 | `ai.think(board, toMove, opts, onProgress)` → `Promise<結果>` | エンジンの手（[指定と結果](#think-の指定と結果)）。`onProgress` には深さが1つ終わるごとに `{ depth, move, score, nodes, ms }` が来る |
 | `ai.analyze(board, toMove, opts, onProgress)` → `Promise<一覧>` | 打てる手すべての評価値（[analyze](#analyze)） |
 | `ai.clear()` | 置換表を空にする（新しい対局のときなど。任意） |
-| `ai.terminate()` | すぐ止める：Worker を終わらせ、待っている呼び出しは失敗にする。次の呼び出しで新しい Worker が起動する（データはブラウザのキャッシュから） |
-| `ai.worker` | 中の `Worker`（上級者向け） |
+| `ai.terminate()` | すぐ止める：Worker を終わらせ、待っている呼び出しは失敗にする。次の呼び出しで新しく起動する（ブラウザではデータはキャッシュから） |
+| `ai.threads` | 使っているスレッド数（`ready()` の後）。スレッドを起動できなかったときは `ai.mtError` にその理由 |
+| `PralineRev.canShare()` | ここでスレッドが使えるか |
+| `ai.worker` | 中の `Worker`（主のスレッド。上級者向け） |
 
-1つの `PralineRev` への呼び出しは、その Worker で順番に実行されます。同時に2つ考えさせるなら、2つ作ってください（それぞれが重みを持つので、表を含めて約100MBのメモリを使います）。
+`think` の結果には `threads`（読んだスレッド数）と、複数スレッドのときは `helperNodes` も入ります。1つの `PralineRev` への呼び出しは順番に実行されます。同時に2つ考えさせるなら、2つ作ってください（それぞれが重みを持つので、表を含めて約100MBのメモリを使います）。
 
-## Node.js の API（`node.js`）
+## Node.js の同期の API（`node.js`）
 
 `require('./rev/node.js')` で `engine.wasm`・重み・定石を読み込み（約0.3秒）、次のものを返します。
 
@@ -129,7 +154,7 @@ const ai = new PralineRev({ base: 'rev/', book: true });
 | `engine` | `engine.js` の API 全体（下） |
 | ルールの関数 | 上と同じ |
 
-エンジンは1プロセスに1つです。定石なしで読み込むには `PRALINE_REV_NOBOOK=1`。同時に複数のエンジンを使うときはプロセスを分けてください（`child_process`、`worker_threads`）。
+エンジンは1プロセスに1つ、1スレッドです。定石なしで読み込むには `PRALINE_REV_NOBOOK=1`。複数スレッドや、同時に複数のエンジンを使うときは `praline-rev.js` を使ってください。
 
 ### `engine.js` を直接使う
 
@@ -210,15 +235,30 @@ const r = await ai.think(board, toMove, { clock: { left: 45000, total: 60000 } }
 | `cap` | 1手の上限（ミリ秒） |
 | `k` | この端末での前の結果の `ck`（任意。最初の対局の配分が良くなる） |
 
-## 速さ・メモリ・スレッド
+## スレッド
 
-- `PralineRev` 1つ（Worker 1つ）は、重みと表で約100MBのメモリと、CPU のコア1つを使います。
+複数スレッドでは、`praline-rev.js` は `engine_mt.wasm` を1つの共有メモリの上で動かします（重みと置換表は共有）。1つ目のスレッドが探索を進め、ほかのスレッドはその分割点で残りの手を受け持ちます（Young Brothers Wait。`shared/praline/` の Praline の C ヘッダ）。10本目からは、根から自分でも読みます（Lazy SMP）。使うのは Lv.25 以上・`time`・`clock`・`analyze` のときです。それより下のレベルは決まった深さを1秒よりずっと短く読むので、主のスレッドだけで読みます。
+
+4コアの x86 サーバー（Node、4スレッド対1スレッド）で測った値：Lv.30〜32 の手が 1.6〜2.7倍速く、評価値は同じ。Lv.36 の空き26の局面は 12〜20秒で完全読みが終わり、1スレッドではその前に30秒の上限で止まりました。評価値は1スレッドと同じで、同じ値の手が複数あるときは選ぶ手が変わることがあります。
+
+**ブラウザ**：共有メモリには、*クロスオリジン分離*されたページが必要です。ページを次のヘッダ付きで配信してください。
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+ヘッダを送れない配信先（GitHub Pages など）では `coi-sw.js` を使ってください。ヘッダを付け足す service worker です。`demo/index.html` の先頭と同じように、一度登録してからページを読み込み直します（効くのは置いたフォルダとその下）。分離されていないページでは、`praline-rev.js` は1スレッドで動きます。
+
+## 速さとメモリ
+
+- 1スレッドは、重みと表で約100MBのメモリと、CPU のコア1つを使います。スレッドを1つ増やすごとに、その Worker の分が増えます（Node で約70〜90MB。8スレッドで全部で約0.9GB）。
 - 重みのダウンロードは 9.6MB で、置き終わると `ready()` が解決します。Lv.1〜21 は定石を使わないので、それだけなら `book: false` で始められます。
-- サイトでは、複数スレッドでも動かしています（共有メモリ上の YBW と Lazy SMP。`shared/praline/` の Praline の C ヘッダ）。そちらはクロスオリジン分離とページ側の専用のコードが要るので、この最初の公開には入れていません。
+- [レベル](#レベル)の時間は1スレッドのものです。
 
 ## WebAssembly のビルド
 
-`engine.wasm` と `engine-wasm.js` は同梱しています。`engine.c` を変えたら作り直してください。
+`engine.wasm`・`engine-wasm.js`・`engine_mt.wasm` は同梱しています。`engine.c` を変えたら作り直してください。
 
 ```sh
 cd rev && sh build.sh       # wasm32 に対応した clang と wasm-ld が必要（LLVM 15 以降。macOS は brew install llvm lld）
@@ -242,4 +282,3 @@ clang の版によってバイト列は変わることがありますが、手�
 
 - **ライセンス**：エンジン・重み・定石は [Apache License 2.0](../LICENSE) です。[NOTICE](../NOTICE) もご覧ください。
 - **学習データ**：評価は **[Egaroucid](https://www.egaroucid.nyanyan.dev/)**（山名琢翔さん）が公開している学習データで学習しました。ありがとうございます。データそのものは含めていません（規約で再配布が禁止されているため）。入っているのは、そこから学習した重みだけです。
-- **考え方**：多くの技術は、Edax・Egaroucid・Neural Reversi の公開されている説明に倣っています（Multi-ProbCut、終盤の並べ替え、時間の使い方、パターンのネット）。それらのコードは含んでいません。

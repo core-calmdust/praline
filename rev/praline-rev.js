@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Praline REV — the browser side: the engine (engine.js) in a Web Worker, with its weights and opening book, behind promises.
+// Praline REV — the engine (engine.js) in workers, with its weights and opening book, behind promises. Browser and Node.js.
+// With shared memory (Node; a cross-origin isolated page) it searches on several threads (engine_mt.wasm, mt-worker.js).
 //
-//   <script src="praline-rev.js"></script>
-//   const ai = new PralineRev({ base: 'path/to/rev/' });     // the folder that holds engine.js, engine-wasm.js, weights.bin.gz, book.bin
+//   <script src="praline-rev.js"></script>                   (Node: const PralineRev = require('./praline-rev.js'))
+//   const ai = new PralineRev({ base: 'path/to/rev/' });     // the folder of the rev/ files (engine.js, weights.bin.gz, …)
 //   await ai.ready();
 //   const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 28 });
 //   // r.move: 0-63 (a1 = 0, h1 = 7, a8 = 56, h8 = 63), -1 = pass;  r.score: discs for the side to move
@@ -38,55 +39,182 @@
   const squareName = sq => (sq < 0 ? 'pass' : 'abcdefgh'[sq & 7] + ((sq >> 3) + 1));
   const squareIndex = name => { const m = /^([a-h])([1-8])$/i.exec(String(name).trim()); return m ? (m[2] - 1) * 8 + (m[1].toLowerCase().charCodeAt(0) - 97) : -1; };
 
-  // ------------------------------------------------------------------ the engine in a worker
+  // ------------------------------------------------------------------ the engine in workers
+  const NODE = typeof process !== 'undefined' && !!(process.versions && process.versions.node) && typeof window === 'undefined' && typeof importScripts !== 'function';
+  const cores = () => (NODE ? (require('os').availableParallelism ? require('os').availableParallelism() : require('os').cpus().length) : (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1);
+  // can threads share memory here? (Node: always; a browser page: only when it is cross-origin isolated — MANUAL.md "Threads")
+  const canShare = () => typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && (NODE || (typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated === true));
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  async function loadBytes(base, name) {
+    if (NODE) return new Uint8Array(await require('fs').promises.readFile(require('path').resolve(base || __dirname, name)));
+    const r = await fetch(base + name); if (!r.ok) throw new Error(name + ': ' + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  // a Web Worker, or in Node a worker thread running the same script (node-worker.js gives it self / postMessage / importScripts)
+  function startWorker(base, script) {
+    if (!NODE) return new Worker(base + script);
+    const { Worker: NW } = require('worker_threads'), path = require('path');
+    const t = new NW(path.join(base ? path.resolve(base) : __dirname, 'node-worker.js'), { workerData: { script } });
+    const w = { onmessage: null, onerror: null, _ls: [],
+      postMessage: (m, tr) => t.postMessage(m, tr), terminate: () => t.terminate(), hold: on => (on ? t.ref() : t.unref()),
+      addEventListener: (k, f) => { if (k === 'message') w._ls.push(f); }, removeEventListener: (k, f) => { const i = w._ls.indexOf(f); if (i >= 0) w._ls.splice(i, 1); } };
+    t.on('message', data => { const ev = { data }; for (const f of w._ls.slice()) f(ev); if (w.onmessage) w.onmessage(ev); });
+    t.on('error', e => { if (w.onerror) w.onerror({ message: e && e.message || String(e) }); });
+    t.unref();   // (a Node program may end while the threads wait for work; a job holds them: hold)
+    return w;
+  }
+  // posts msg and waits for the first reply of the given type
+  const ask = (w, msg, type, ms) => new Promise((res, rej) => {
+    const f = e => { if (e.data && e.data.type === type) { w.removeEventListener('message', f); clearTimeout(t); res(e.data); } };
+    const t = setTimeout(() => { w.removeEventListener('message', f); rej(new Error(type + ': no answer')); }, ms || 60000);
+    w.addEventListener('message', f); w.postMessage(msg);
+  });
+  // the helpers' settings for the levels of the threads (the same as the lead's; engine.js LEVELS)
+  const MT_CFG = { 25: { exact: 18, wld: 20 }, 26: { exact: 18, wld: 20 }, 27: { exact: 18, wld: 20 }, 28: { exact: 20, wld: 22 }, 29: { exact: 22, wld: 24 }, 30: { exact: 22, wld: 24 }, 31: { exact: 22, wld: 24 }, 32: { exact: 23, wld: 24, wtry: 27, xtry: 25 }, 33: { exact: 23, wld: 25, wtry: 28, xtry: 25 }, 34: { exact: 23, wld: 25, wtry: 28, xtry: 25 }, 35: { exact: 24, wld: 26, wtry: 29, xtry: 26 }, 36: { exact: 23, wld: 25, wtry: 32, xtry: 28 } };
+  const MT_MIN_LEVEL = 25;   // below this a level reads to a fixed depth in well under a second: one thread is used
+  const SLOT = 2 << 20;      // each thread's stack and thread-local data in the shared memory
+  function helpCfg(type, o) {
+    const L = o.cfg ? { exact: o.cfg.exact, wld: o.cfg.wld || o.cfg.exact + 2 } : MT_CFG[o.level];
+    const ex = L ? L.exact : o.exact || 18;
+    return { depth: 60, exact: ex, wld: L ? L.wld : ex + 2, mpc: 1, ...(L && L.wtry ? { wtry: L.wtry, xtry: L.xtry } : {}) };
+  }
+
   class PralineRev {
+    // options: { base: the folder of these files (browser: a URL; Node: a path, default this file's folder), book: false = no
+    //            opening book, threads: 'auto' (default) | a number — 1 = one thread }
     constructor(options) {
       const o = options || {};
       this.base = o.base == null ? '' : String(o.base).replace(/([^/])$/, '$1/');
       this.useBook = o.book !== false;
-      this._jobs = new Map(); this._id = 0; this._ready = null; this.worker = null;
+      this.want = o.threads == null || o.threads === 'auto' ? 'auto' : Math.max(1, Math.floor(+o.threads) || 1);
+      this.threads = 0;   // the threads in use (after ready())
+      this._jobs = new Map(); this._id = 0; this._ready = null; this._chain = Promise.resolve();
+      this.worker = null; this._helpers = []; this._X = null; this._ctl = null; this._cnt = null; this.mtError = '';
     }
-    // loads the engine, the weights (9.6 MB) and the book (0.75 MB); resolves when the engine can think at full strength
+    // loads the engine, the weights (9.6 MB) and the book (0.75 MB) and starts the threads; resolves when the engine can think at
+    // full strength. Threads that cannot start (no shared memory: a page that is not cross-origin isolated) leave one thread.
     ready() {
       if (this._ready) return this._ready;
       this._ready = (async () => {
-        const w = this.worker = new Worker(this.base + 'engine.js');
-        w.onmessage = ev => this._onMessage(ev.data);
-        w.onerror = ev => { for (const j of this._jobs.values()) j.reject(new Error(ev.message || 'engine error')); this._jobs.clear(); };
-        const [wres, bres] = await Promise.all([fetch(this.base + 'weights.bin.gz'), this.useBook ? fetch(this.base + 'book.bin') : null]);
-        if (!wres.ok) throw new Error('weights.bin.gz: ' + wres.status);
-        const loaded = new Promise((resolve, reject) => { this._weights = { resolve, reject }; });
-        w.postMessage({ type: 'weights', gz: await wres.blob(), nphase: 60 });
-        await loaded;
-        if (bres && bres.ok) w.postMessage({ type: 'book', book: await bres.arrayBuffer() });
+        const n = this.want === 'auto' ? (canShare() ? Math.min(cores(), 8) : 1) : (canShare() ? Math.min(this.want, 64) : 1);
+        const [wz, bk] = await Promise.all([loadBytes(this.base, 'weights.bin.gz'), this.useBook ? loadBytes(this.base, 'book.bin').catch(() => null) : null]);
+        this._wz = wz; this._bk = bk;
+        if (n > 1) {
+          try { await this._startMT(n); }
+          catch (e) { this.mtError = String(e && e.message || e); this._close(); }
+        }
+        if (!this.worker) await this._startOne();
+        this._wz = null;
       })();
+      this._ready.catch(() => { this._ready = null; });
       return this._ready;
     }
-    _onMessage(m) {
-      if (m.type === 'weightsLoaded') { const h = this._weights; this._weights = null; if (h) m.failed ? h.reject(new Error('weights: ' + m.failed)) : h.resolve(); return; }
-      const j = this._jobs.get(m.id); if (!j) return;
-      if (m.type === 'progress' || m.type === 'analysisProgress') { if (j.onProgress) j.onProgress(m.type === 'progress' ? m : m.list); return; }
-      if (m.type === 'result' || m.type === 'analysis') { this._jobs.delete(m.id); const { type, id, ...r } = m; j.resolve(m.type === 'analysis' ? m.list : r); }
+    _weightsMsg() { return { type: 'weights', gz: new Blob([this._wz]), nphase: 60 }; }
+    async _startOne() {
+      const w = startWorker(this.base, 'engine.js');
+      this._listen(w); this.worker = w;
+      const d = await ask(w, this._weightsMsg(), 'weightsLoaded');
+      if (d.failed) throw new Error('weights: ' + d.failed);
+      if (this._bk) w.postMessage({ type: 'book', book: this._bk.slice().buffer });
+      this.threads = 1;
+    }
+    async _startMT(n) {
+      const module = await WebAssembly.compile(await loadBytes(this.base, 'engine_mt.wasm'));
+      const mem = new WebAssembly.Memory({ initial: 1024, maximum: 16384, shared: true });   // (maximum: engine_mt.wasm's, 1 GiB)
+      const X = (await WebAssembly.instantiate(module, { env: { memory: mem, now: () => Date.now() } })).exports;
+      const base = Math.ceil(X.mt_heap_base() / 65536) * 65536, need = base + (n + 1) * SLOT;
+      if (need > mem.buffer.byteLength) mem.grow(Math.ceil((need - mem.buffer.byteLength) / 65536));
+      X.mt_stack(base + n * SLOT + SLOT - 16); X.mt_thread(base + n * SLOT, 999);   // this side's own slot (mt_stop)
+      if (X.w_defer) X.w_defer();
+      X.init();   // the tables in the shared memory, once
+      const ctl = new Int32Array(new SharedArrayBuffer(512)), cnt = new Float64Array(new SharedArrayBuffer(8 * (n + 2)));
+      this._X = X; this._ctl = ctl; this._cnt = cnt;
+      const ws = [];
+      for (let id = 0; id < n; id++) {
+        const w = startWorker(this.base, 'mt-worker.js'); ws.push(w);
+        if (id === 0) this.worker = w; else this._helpers.push(w);
+        const r = await ask(w, { type: 'mtinit', module, mem, id, tls: base + id * SLOT, top: base + id * SLOT + SLOT - 16, ctl, cnt }, 'mtready');
+        if (r.error) throw new Error(r.error);
+      }
+      // the lead unpacks the weights into the shared memory; the helpers are told where they are
+      const d = await ask(ws[0], this._weightsMsg(), 'weightsLoaded');
+      if (d.failed) throw new Error('weights: ' + d.failed);
+      await Promise.all(ws.slice(1).map(async w => {
+        if (d.at) { const a = await ask(w, { type: 'weightsAt', ptr: d.at, len: d.len }, 'weightsLoaded'); if (!a.failed) return; }
+        const b = await ask(w, this._weightsMsg(), 'weightsLoaded'); if (b.failed) throw new Error('weights: ' + b.failed);
+      }));
+      if (this._bk) ws.forEach(w => w.postMessage({ type: 'book', book: this._bk.slice().buffer }));
+      this._listen(ws[0]);
+      this.threads = n;
+    }
+    _listen(w) {
+      w.onmessage = ev => {
+        const m = ev.data, j = m && this._jobs.get(m.id); if (!j) return;
+        if (m.type === 'progress' || m.type === 'analysisProgress') {
+          if (!j.onProgress) return;
+          if (m.type === 'analysisProgress') { j.onProgress(m.list); return; }
+          let h = 0; if (j.mt) for (let i = 1; i <= this._helpers.length; i++) h += this._cnt[i];
+          j.onProgress(h ? Object.assign({}, m, { nodes: (m.nodes || 0) + h }) : m); return;
+        }
+        if (m.type === 'result' || m.type === 'analysis') { this._jobs.delete(m.id); j.done(m); }
+      };
+      w.onerror = ev => { const e = new Error(ev && ev.message || 'engine error'); for (const j of this._jobs.values()) j.reject(e); this._jobs.clear(); };
     }
     _send(type, board, toMove, opts, onProgress) {
-      return this.ready().then(() => new Promise((resolve, reject) => {
-        const id = ++this._id; this._jobs.set(id, { resolve, reject, onProgress });
-        this.worker.postMessage({ type, id, cells: Array.from(board), toMove, opts: Object.assign({}, opts) });
+      const run = () => this.ready().then(() => new Promise((res0, rej0) => {
+        const w = this.worker; if (!w) { rej0(new Error('terminated')); return; }
+        const all = [w].concat(this._helpers), hold = on => all.forEach(x => x.hold && x.hold(on));   // (Node: keep the program alive while the job runs)
+        hold(true);
+        const resolve = v => { hold(false); res0(v); }, reject = e => { hold(false); rej0(e); };
+        const id = ++this._id, o = Object.assign({}, opts);
+        const useMT = this._helpers.length > 0 && (type === 'analyze' || o.clock || o.cfg || o.time != null || (o.level || 0) >= MT_MIN_LEVEL);
+        const hs = useMT ? this._helpers : [], t0 = now();
+        let left = hs.length, hNodes = 0, hDone = Promise.resolve();
+        if (useMT) {
+          const X = this._X, ctl = this._ctl;
+          Atomics.store(ctl, 0, 0); X.mt_stop(0); this._cnt.fill(0);
+          const help = { type: 'help', job: id, cells: Array.from(board), toMove, cfg: helpCfg(type, o) };
+          hDone = new Promise(res => hs.forEach(h => {
+            const f = e => { const m = e.data; if (m && m.type === 'done' && m.job === id) { h.removeEventListener('message', f); hNodes += m.nodes || 0; if (--left === 0) res(); } };
+            h.addEventListener('message', f); h.postMessage(help);
+          }));
+        }
+        const done = async m => {
+          const { type: _t, id: _i, ...r } = m;
+          if (useMT) {
+            Atomics.store(this._ctl, 0, 1); this._X.mt_stop(1);   // every thread stops
+            let tm; await Promise.race([hDone, new Promise(z => { tm = setTimeout(z, 8000); })]); clearTimeout(tm);
+            if (left > 0) console.warn('[praline-rev] a helper thread did not stop');
+          }
+          if (m.type === 'analysis') resolve(m.list);
+          else resolve(Object.assign(r, { nodes: (r.nodes || 0) + hNodes, threads: 1 + hs.length }, useMT ? { helperNodes: hNodes, ms: Math.round(now() - t0) } : {}));
+        };
+        this._jobs.set(id, { done, reject, onProgress, mt: useMT });
+        w.postMessage({ type, id, cells: Array.from(board), toMove, opts: o });
       }));
+      const p = this._chain.then(run, run);   // (one job at a time: the threads work on one search)
+      this._chain = p.catch(() => {});
+      return p;
     }
-    // the engine's move: { move, score, depth, nodes, ms, exact?, book? } — opts: { level: 1-36 } or { time: ms } or { clock: {…} } (MANUAL.md)
+    // the engine's move: { move, score, depth, nodes, ms, threads, exact?, book? } — opts: { level: 1-36 } or { time: ms } or { clock: {…} } (MANUAL.md)
     think(board, toMove, opts, onProgress) { return this._send('think', board, toMove, Object.assign({ level: 22 }, opts), onProgress); }
     // every legal move with its value (in the engine's order; sort by score): [{ move, score, depth?, exact?, book?, pv? }] — opts: { time: ms, exact: empties, pv: n }
     analyze(board, toMove, opts, onProgress) { return this._send('analyze', board, toMove, Object.assign({ time: 1500 }, opts), onProgress); }
-    clear() { if (this.worker) this.worker.postMessage({ type: 'clear' }); }   // forget the transposition table (e.g. at a new game)
-    // stops at once: the worker is ended (pending promises are rejected); the next call starts a new one and loads the data again
+    clear() { if (this.worker) this.worker.postMessage({ type: 'clear' }); }   // forget the transposition table (e.g. at a new game; it is shared by the threads)
+    // stops at once: the workers are ended (pending promises are rejected); the next call starts new ones and loads the data again.
+    // In Node, call it when the program is done with the engine.
     terminate() {
-      if (this.worker) this.worker.terminate();
       for (const j of this._jobs.values()) j.reject(new Error('terminated'));
-      this._jobs.clear(); this.worker = null; this._ready = null;
+      this._jobs.clear(); this._close(); this._ready = null; this._chain = Promise.resolve();
+    }
+    _close() {
+      try { if (this._ctl) Atomics.store(this._ctl, 0, 1); if (this._X) this._X.mt_stop(1); } catch (e) {}
+      if (this.worker) this.worker.terminate();
+      this._helpers.forEach(w => w.terminate());
+      this.worker = null; this._helpers = []; this._X = null; this._ctl = null; this._cnt = null; this.threads = 0;
     }
   }
-  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, LEVELS: 36, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
+  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, LEVELS: 36, MT_MIN_LEVEL, canShare, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
   root.PralineRev = PralineRev;
   if (typeof module !== 'undefined' && module.exports) module.exports = PralineRev;
 })(typeof self !== 'undefined' ? self : globalThis);

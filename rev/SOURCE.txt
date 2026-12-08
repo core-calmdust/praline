@@ -1,1 +1,1 @@
-engine.js v93 (the site, reversi/index.html), from github.com/core-calmdust/aicoding at a65b337, 2026-12-08
+engine.js v93, engine_mt.wasm v22 (the site, reversi/index.html), from github.com/core-calmdust/aicoding at af70dc6, 2026-12-08

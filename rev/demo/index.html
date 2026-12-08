@@ -52,22 +52,34 @@
     <div class="info" id="info"></div>
     <label><span id="lLevel"></span><select id="level"></select></label>
     <label><span id="lSide"></span><select id="side"></select></label>
+    <label><span id="lThreads"></span><select id="threads"></select></label>
     <div class="row"><button class="primary" id="new"></button><button id="undo"></button></div>
     <div class="moves" id="moves"></div>
   </div>
   <footer id="foot"></footer>
 </main>
+<script>
+// Threads need a cross-origin isolated page. Where the server cannot send the headers (GitHub Pages), ../coi-sw.js adds them:
+// it is registered once and the page is loaded again under it (once only: a browser without isolation keeps one thread).
+if (!self.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator && !sessionStorage.getItem('praline-coi')) {
+  navigator.serviceWorker.register('../coi-sw.js').then(reg => {
+    sessionStorage.setItem('praline-coi', '1');
+    if (navigator.serviceWorker.controller) location.reload();
+    else navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
+  }, e => console.warn('coi-sw:', e));
+}
+</script>
 <script src="../praline-rev.js"></script>
 <script>
 'use strict';
 const T = {
-  en: { sub: 'reversi engine — demo board', level: 'AI strength', side: 'You play', black: 'Black (first)', white: 'White', watch: 'Watch (AI vs AI)', newg: 'New game', undo: 'Take back',
+  en: { sub: 'reversi engine — demo board', level: 'AI strength', side: 'You play', threads: 'Threads', auto: n => `Auto (${n})`, one: '1 (no shared memory here)', thr: n => n > 1 ? ` · ${n} threads` : '', black: 'Black (first)', white: 'White', watch: 'Watch (AI vs AI)', newg: 'New game', undo: 'Take back',
     loading: 'Loading the engine (about 10 MB)…', yours: 'Your move.', thinking: 'Thinking…', pass: c => `${c} has no move: pass.`, b: 'Black', w: 'White',
     over: (b, w) => b > w ? `Black wins ${b}–${w}.` : w > b ? `White wins ${w}–${b}.` : `Draw ${b}–${w}.`, eval: (s, c) => `Evaluation for ${c}: ${s > 0 ? '+' : ''}${s.toFixed(1)} discs`,
     detail: r => r.book ? 'from the opening book' : `${r.exact ? 'exact, ' : ''}depth ${r.depth}, ${(r.nodes / 1e6).toFixed(2)}M nodes, ${(r.ms / 1000).toFixed(2)} s`,
     lv: n => `Lv.${n}` + (n <= 12 ? ' (gentle)' : n <= 20 ? '' : n <= 28 ? ' (strong)' : n < 36 ? ' (expert, slow)' : ' (strongest, ~18 s/move)'),
     foot: 'Praline REV — Apache License 2.0. Click a dotted square to move.', fail: 'The engine could not start: ' },
-  ja: { sub: 'リバーシ思考エンジン — 簡易の盤', level: 'AI の強さ', side: 'あなたの手番', black: '黒（先手）', white: '白（後手）', watch: '観戦（AI どうし）', newg: '新しい対局', undo: '待った',
+  ja: { sub: 'リバーシ思考エンジン — 簡易の盤', level: 'AI の強さ', side: 'あなたの手番', threads: 'スレッド数', auto: n => `自動（${n}）`, one: '1（このページでは共有メモリが使えません）', thr: n => n > 1 ? `・${n} スレッド` : '', black: '黒（先手）', white: '白（後手）', watch: '観戦（AI どうし）', newg: '新しい対局', undo: '待った',
     loading: 'エンジンを読み込み中（約10MB）…', yours: 'あなたの番です。', thinking: '考え中…', pass: c => `${c}は打てる場所がないのでパスです。`, b: '黒', w: '白',
     over: (b, w) => b > w ? `黒の勝ち ${b}–${w}` : w > b ? `白の勝ち ${w}–${b}` : `引き分け ${b}–${w}`, eval: (s, c) => `${c}から見た評価：${s > 0 ? '+' : ''}${s.toFixed(1)} 石`,
     detail: r => r.book ? '定石から' : `${r.exact ? '完全読み・' : ''}深さ ${r.depth}・${(r.nodes / 1e6).toFixed(2)}M 局面・${(r.ms / 1000).toFixed(2)} 秒`,
@@ -77,10 +89,11 @@ const T = {
 const L = T[(navigator.language || 'en').startsWith('ja') ? 'ja' : 'en'];
 document.documentElement.lang = L === T.ja ? 'ja' : 'en';
 const R = PralineRev, $ = id => document.getElementById(id);
-const ai = new R({ base: '../' });
+const CORES = Math.min(navigator.hardwareConcurrency || 1, 8);
+let ai = new R({ base: '../' });
 let board, turn, history, moves, human, busy = false, last = -1, gen = 0;
 
-$('sub').textContent = L.sub; $('lLevel').textContent = L.level; $('lSide').textContent = L.side; $('new').textContent = L.newg; $('undo').textContent = L.undo; $('foot').textContent = L.foot;
+$('sub').textContent = L.sub; $('lLevel').textContent = L.level; $('lSide').textContent = L.side; $('lThreads').textContent = L.threads; $('new').textContent = L.newg; $('undo').textContent = L.undo; $('foot').textContent = L.foot;
 for (let n = 1; n <= R.LEVELS; n++) $('level').add(new Option(L.lv(n), n, false, n === 20));
 [[R.BLACK, L.black], [R.WHITE, L.white], [0, L.watch]].forEach(([v, t]) => $('side').add(new Option(t, v)));
 
@@ -126,7 +139,7 @@ async function aiMove(note) {
     const r = await ai.think(board, turn, { level: +$('level').value });
     if (g !== gen) return;   // a new game was started meanwhile
     busy = false;
-    $('info').textContent = `${L.eval(r.score, name(me))} · ${L.detail(r)}`;
+    $('info').textContent = `${L.eval(r.score, name(me))} · ${L.detail(r)}${r.book ? '' : L.thr(r.threads)}`;
     apply(r.move); step();
   } catch (e) { if (g === gen) { busy = false; render(L.fail + e.message); } }
 }
@@ -134,6 +147,13 @@ function humanMove(sq) {
   if (busy || turn !== human || !R.flipsOf(board, turn, sq).length) return;
   apply(sq); step();
 }
+if (R.canShare()) { $('threads').add(new Option(L.auto(CORES), 'auto')); for (let n = 1; n <= Math.max(CORES, 2); n++) $('threads').add(new Option(String(n), n)); }
+else { $('threads').add(new Option(L.one, 1)); $('threads').disabled = true; }
+$('threads').onchange = () => {   // a new engine with that many threads
+  gen++; busy = false; ai.terminate();
+  const v = $('threads').value; ai = new R({ base: '../', threads: v === 'auto' ? 'auto' : +v });
+  render(L.loading); ai.ready().then(newGame, e => render(L.fail + e.message));
+};
 $('new').onclick = newGame;
 $('side').onchange = newGame;
 $('undo').onclick = () => {   // back to the last position where it was your move

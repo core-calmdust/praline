@@ -8,20 +8,16 @@ English: [README.md](README.md)
 
 ## Praline REV — リバーシ（オセロ）
 
-Webページ・ゲーム・道具に組み込める強いリバーシの思考エンジンです。Multi-ProbCut つきのビットボード探索、終盤の完全読み、パターンを入力にしたネットの評価（9.6MB）と定石、36段階のレベルと持ち時間のモードを備えます。最近のブラウザ（Web Worker＋WebAssembly）と Node.js で動きます。
+Webページ・ゲーム・道具に組み込める強いリバーシの思考エンジンです。Multi-ProbCut つきのビットボード探索、終盤の完全読み、パターンを入力にしたネットの評価（9.6MB）と定石、36段階のレベルと持ち時間のモードを備えます。最近のブラウザ（Web Worker＋WebAssembly）と Node.js で動き、共有メモリが使えるところでは複数スレッドで読みます。
 
 - マニュアル：[rev/MANUAL.ja.md](rev/MANUAL.ja.md)（日本語）・[rev/MANUAL.md](rev/MANUAL.md)（English）
-- 簡易の盤：[rev/demo/](rev/demo/) — このリポジトリを HTTP で配信して（`python3 -m http.server`）、`/rev/demo/` を開く
+- **簡易の盤：[https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/)**（このリポジトリを HTTP で配信して `/rev/demo/` を開いても遊べます）
 - サイトで遊ぶ：[リバーシ](https://core-calmdust.github.io/aicoding/reversi/)
 
 ```js
-// ブラウザ
+// ブラウザ（<script src="rev/praline-rev.js">）でも Node.js（const PralineRev = require('./rev/praline-rev.js')）でも同じ
 const ai = new PralineRev({ base: 'rev/' });
 const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 28 });
-
-// Node.js
-const rev = require('./rev/node.js');
-const r2 = rev.think(rev.initialBoard(), rev.BLACK, { level: 28 });
 ```
 
 強さ（2026年12月）：Lv.32〜35 は Edax 4 レベル21 に対して +74〜+130 Elo。1局あたり同じ時間なら、ブラウザ版の Neural Reversi（36MB のネット）とほぼ互角です。詳しくはマニュアルにあります。

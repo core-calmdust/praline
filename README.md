@@ -8,20 +8,16 @@ This repository releases the engines one game at a time, under the Apache Licens
 
 ## Praline REV — reversi (Othello)
 
-A strong reversi engine for web pages, games and tools: bitboard search with Multi-ProbCut, an exact endgame solver, a pattern-network evaluation (9.6 MB) and an opening book, 36 strength levels and a game-clock mode. Runs in any modern browser (Web Worker + WebAssembly) and in Node.js.
+A strong reversi engine for web pages, games and tools: bitboard search with Multi-ProbCut, an exact endgame solver, a pattern-network evaluation (9.6 MB) and an opening book, 36 strength levels and a game-clock mode. Runs in any modern browser (Web Worker + WebAssembly) and in Node.js, on several threads where shared memory is available.
 
 - Manual: [rev/MANUAL.md](rev/MANUAL.md) (English) · [rev/MANUAL.ja.md](rev/MANUAL.ja.md) (日本語)
-- Demo board: [rev/demo/](rev/demo/) — serve this repository over HTTP (`python3 -m http.server`) and open `/rev/demo/`
+- **Demo board: [https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/)** (or serve this repository over HTTP and open `/rev/demo/`)
 - Play it on the site: [Reversi](https://core-calmdust.github.io/aicoding/reversi/)
 
 ```js
-// browser
+// browser (<script src="rev/praline-rev.js">) or Node.js (const PralineRev = require('./rev/praline-rev.js'))
 const ai = new PralineRev({ base: 'rev/' });
 const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 28 });
-
-// Node.js
-const rev = require('./rev/node.js');
-const r2 = rev.think(rev.initialBoard(), rev.BLACK, { level: 28 });
 ```
 
 Strength (Dec 2026): Lv.32–35 score +74 to +130 Elo against Edax 4 at level 21; at the same time per game it plays about even with the browser version of Neural Reversi (36 MB network). Details in the manual.

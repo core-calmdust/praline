@@ -1,19 +1,22 @@
 # Praline REV — manual
 
-**Praline REV** is the reversi (Othello) engine of the game site [core-calmdust.github.io/aicoding](https://core-calmdust.github.io/aicoding/reversi/), released on its own so that anyone can put a strong reversi AI into a web page, a game or a tool. It runs in any modern browser (WebAssembly in a Web Worker) and in Node.js, with no server and no dependencies.
+**Praline REV** is the reversi (Othello) engine of the game site [core-calmdust.github.io/aicoding](https://core-calmdust.github.io/aicoding/reversi/), released on its own so that anyone can put a strong reversi AI into a web page, a game or a tool. It runs in any modern browser (WebAssembly in Web Workers) and in Node.js, on one thread or several, with no server and no dependencies.
+
+**Play the demo board: [https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/)**
 
 日本語のマニュアル：[MANUAL.ja.md](MANUAL.ja.md)
 
 - [What is in it](#what-is-in-it)
 - [Quick start](#quick-start)
 - [The board](#the-board)
-- [Browser API (`praline-rev.js`)](#browser-api-praline-revjs)
-- [Node.js API (`node.js`)](#nodejs-api-nodejs)
+- [API (`praline-rev.js`)](#api-praline-revjs)
+- [Synchronous Node.js API (`node.js`)](#synchronous-nodejs-api-nodejs)
 - [`think` options and result](#think-options-and-result)
 - [`analyze`](#analyze)
 - [Levels](#levels)
 - [Playing on a clock](#playing-on-a-clock)
-- [Speed, memory, threads](#speed-memory-threads)
+- [Threads](#threads)
+- [Speed and memory](#speed-and-memory)
 - [Building the WebAssembly](#building-the-webassembly)
 - [How strong is it](#how-strong-is-it)
 - [License and credits](#license-and-credits)
@@ -33,21 +36,23 @@
 | File | |
 |---|---|
 | `engine.js` | The engine: the API, the levels, the clock, the book, the worker messages. Works as a Web Worker script and as a Node module |
-| `engine.c` | The search core in C, compiled to `engine.wasm` (and `engine-wasm.js`, the same module as base64 for the worker) |
+| `engine.c` | The search core in C, compiled to `engine.wasm` (and `engine-wasm.js`, the same module as base64 for the worker) and to `engine_mt.wasm` (the threads' build) |
 | `weights.bin.gz` | The evaluation network (9.6 MB) |
 | `book.bin` | The opening book |
-| `praline-rev.js` | **Browser wrapper**: the engine in a worker behind promises, plus the rules of the game in plain JavaScript |
-| `node.js` | **Node.js wrapper**: loads everything and exposes `think` / `analyze` |
+| `praline-rev.js` | **The wrapper** (browser and Node.js): the engine in workers behind promises, on several threads where it can, plus the rules of the game in plain JavaScript |
+| `mt-worker.js`, `node-worker.js` | Used by `praline-rev.js`: one thread of the multi-thread search; a Web Worker's API on Node's `worker_threads` |
+| `coi-sw.js` | A service worker that makes a page cross-origin isolated (needed for threads) on hosts that cannot send the headers |
+| `node.js` | **Synchronous Node.js wrapper** (one thread): loads everything and exposes `think` / `analyze` |
 | `demo/index.html` | A small board to play against the engine — an example of `praline-rev.js` |
 | `examples/` | `node-play.js` (a game between two levels), `node-analyze.js` (values of every move) |
 | `build.sh` | Rebuilds the WebAssembly from `engine.c` |
-| `../shared/praline/` | Praline's common C headers (the multi-thread machinery, compiled only in a multi-thread build) |
+| `../shared/praline/` | Praline's common C headers (the multi-thread machinery, compiled into `engine_mt.wasm`) |
 
 ## Quick start
 
 ### In a browser
 
-Copy the `rev/` folder to your site and serve it over HTTP(S) (a Web Worker cannot start from `file://`). To try the demo locally:
+The demo board is online at [https://core-calmdust.github.io/praline/rev/demo/](https://core-calmdust.github.io/praline/rev/demo/). Copy the `rev/` folder to your site and serve it over HTTP(S) (a Web Worker cannot start from `file://`). To try the demo locally:
 
 ```sh
 cd praline            # this repository
@@ -60,7 +65,7 @@ In your own page:
 ```html
 <script src="rev/praline-rev.js"></script>
 <script>
-  const ai = new PralineRev({ base: 'rev/' });      // the folder with engine.js, engine-wasm.js, weights.bin.gz, book.bin
+  const ai = new PralineRev({ base: 'rev/' });      // the folder of the rev/ files
   ai.ready().then(async () => {
     let board = PralineRev.initialBoard();
     const r = await ai.think(board, PralineRev.BLACK, { level: 24 });
@@ -76,6 +81,16 @@ In your own page:
 node rev/examples/node-play.js 20 28         # Lv.20 (black) against Lv.28 (white)
 node rev/examples/node-analyze.js f5d6c3d3   # every move of a position with its value
 ```
+
+```js
+const PralineRev = require('./rev/praline-rev.js');   // the same API as in the browser, on all cores (up to 8)
+const ai = new PralineRev();                          // (inside an async function)
+const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 32 });
+console.log(PralineRev.squareName(r.move), r.score, r.threads);
+ai.terminate();                                       // (or leave it: the threads do not keep the program running)
+```
+
+Or, synchronously on one thread:
 
 ```js
 const rev = require('./rev/node.js');
@@ -100,24 +115,34 @@ Rules helpers (in both wrappers; plain JavaScript, no engine needed):
 | `play(board, color, sq)` | A new board after the move (throws if illegal) |
 | `opponent(color)`, `count(board)` → `{ black, white, empty }`, `isGameOver(board)` | |
 
-## Browser API (`praline-rev.js`)
+## API (`praline-rev.js`)
+
+The same in a browser (`<script src="rev/praline-rev.js">` → `PralineRev`) and in Node.js (`require('./rev/praline-rev.js')`).
 
 ```js
-const ai = new PralineRev({ base: 'rev/', book: true });
+const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 ```
+
+| option | |
+|---|---|
+| `base` | The folder of the `rev/` files: a URL in a browser, a path in Node (default: the folder of `praline-rev.js`) |
+| `book` | `false`: no opening book |
+| `threads` | `'auto'` (default: all cores, up to 8), or a number; `1` = one thread. Threads need shared memory: always there in Node; in a browser only on a cross-origin isolated page ([Threads](#threads)) — elsewhere one thread is used |
 
 | | |
 |---|---|
-| `ai.ready()` | Starts the worker and loads the weights (and the book unless `book: false`). Resolves when the engine is ready. Every other call waits for it, so calling it first is optional |
+| `ai.ready()` | Starts the workers and loads the weights (and the book unless `book: false`). Resolves when the engine is ready. Every other call waits for it, so calling it first is optional |
 | `ai.think(board, toMove, opts, onProgress)` → `Promise<result>` | The engine's move ([options and result](#think-options-and-result)). `onProgress` gets `{ depth, move, score, nodes, ms }` after each finished depth |
 | `ai.analyze(board, toMove, opts, onProgress)` → `Promise<list>` | Every legal move with its value ([analyze](#analyze)) |
 | `ai.clear()` | Empties the transposition table (e.g. at a new game; optional) |
-| `ai.terminate()` | Stops at once: ends the worker and rejects pending calls. The next call starts a new worker (the data comes from the browser's cache) |
-| `ai.worker` | The underlying `Worker`, for advanced use |
+| `ai.terminate()` | Stops at once: ends the workers and rejects pending calls. The next call starts new ones (in a browser the data comes from the cache) |
+| `ai.threads` | The threads in use, after `ready()` (`ai.mtError`: why threads could not start, if they could not) |
+| `PralineRev.canShare()` | Whether threads are possible here |
+| `ai.worker` | The underlying `Worker` (the lead thread), for advanced use |
 
-Calls on one `PralineRev` run one after another in its worker. To think about two things at once, make two instances (each holds its own copy of the weights, about 100 MB of memory with its tables).
+The result of `think` also has `threads` (how many searched it) and, with threads, `helperNodes`. Calls on one `PralineRev` run one after another. To think about two things at once, make two instances (each holds its own copy of the weights, about 100 MB of memory with its tables).
 
-## Node.js API (`node.js`)
+## Synchronous Node.js API (`node.js`)
 
 `require('./rev/node.js')` loads `engine.wasm`, the weights and the book (about 0.3 s) and returns:
 
@@ -129,7 +154,7 @@ Calls on one `PralineRev` run one after another in its worker. To think about tw
 | `engine` | The whole engine API of `engine.js` (below) |
 | the rules helpers | as above |
 
-One engine per process. Set `PRALINE_REV_NOBOOK=1` to load it without the book. For several engines at once use several processes (`child_process`, `worker_threads`).
+One engine per process, one thread. Set `PRALINE_REV_NOBOOK=1` to load it without the book. For threads, or several engines at once, use `praline-rev.js`.
 
 ### Using `engine.js` directly
 
@@ -210,15 +235,30 @@ const r = await ai.think(board, toMove, { clock: { left: 45000, total: 60000 } }
 | `cap` | The most one move may take (ms) |
 | `k` | The `ck` of an earlier result on this device (optional; makes the first game's planning better) |
 
-## Speed, memory, threads
+## Threads
 
-- One `PralineRev` (one worker) uses about 100 MB of memory with its weights and tables, and one CPU core.
+With threads, `praline-rev.js` runs `engine_mt.wasm` on one shared memory (the weights and the transposition table are shared). The first thread leads the search; the others take moves at its split points (Young Brothers Wait, Praline's C headers in `shared/praline/`), and from the 10th thread on they also search the root on their own (Lazy SMP). They are used for Lv.25 and up, `time`, `clock` and `analyze`; the lower levels read to a fixed depth in well under a second, on the lead alone.
+
+Measured on a 4-core x86 server (Node, 4 threads against 1): Lv.30–32 moves 1.6–2.7× faster with the same values; Lv.36 at 26 empties solved the position exactly in 12–20 s, where one thread was stopped by its 30 s limit before that. The values are the same as on one thread; the move may differ between moves of equal value.
+
+**Browsers**: shared memory needs a *cross-origin isolated* page, that is, the page is served with
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Where the server cannot send them (GitHub Pages, for one), use `coi-sw.js`: a service worker that adds them. Register it once and load the page again under it, as `demo/index.html` does at its top (its scope is the folder it is in and below). On a page that is not isolated, `praline-rev.js` uses one thread.
+
+## Speed and memory
+
+- One thread uses about 100 MB of memory with its weights and tables, and one CPU core. Each more thread adds its worker (in Node about 70–90 MB; 8 threads about 0.9 GB in all).
 - The weights take 9.6 MB to download; `ready()` resolves when they are in place. Lv.1–21 do not use the book, so you can start with `book: false` if you only use those.
-- The site also runs the engine on several threads (YBW and Lazy SMP over shared memory, Praline's C headers in `shared/praline/`). That build needs cross-origin isolation and its own page-side code, and is not part of this first release.
+- The times in [Levels](#levels) are for one thread.
 
 ## Building the WebAssembly
 
-`engine.wasm` and `engine-wasm.js` are included. To rebuild them after changing `engine.c`:
+`engine.wasm`, `engine-wasm.js` and `engine_mt.wasm` are included. To rebuild them after changing `engine.c`:
 
 ```sh
 cd rev && sh build.sh       # needs clang with the wasm32 target and wasm-ld (LLVM 15+; macOS: brew install llvm lld)
@@ -242,4 +282,3 @@ The engine and its tools are developed in [core-calmdust/aicoding](https://githu
 
 - **License**: the engine, the weights and the opening book are under the [Apache License 2.0](../LICENSE). See also [NOTICE](../NOTICE).
 - **Training data**: the evaluation was trained on the training data published by **[Egaroucid](https://www.egaroucid.nyanyan.dev/)** (Takuto Yamana). Thank you. The data itself is not included (its terms do not allow redistribution); only weights trained from it are.
-- **Ideas**: many techniques follow the public descriptions of Edax, Egaroucid and Neural Reversi (Multi-ProbCut, endgame ordering, time management, pattern networks). No code of theirs is included.
