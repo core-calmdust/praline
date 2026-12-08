@@ -1,0 +1,11 @@
+Praline
+Copyright 2026 core-calmdust
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes the evaluation weights (rev/weights.bin.gz) and the opening book (rev/book.bin)
+of Praline REV, under the same license.
+
+Praline REV's evaluation network was trained on the training data published by Egaroucid
+(https://www.egaroucid.nyanyan.dev/, Takuto Yamana). The data itself is not included.
+
+Developed in https://github.com/core-calmdust/aicoding (reversi/, shared/praline/).
