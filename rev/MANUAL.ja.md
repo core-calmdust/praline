@@ -83,7 +83,7 @@ node rev/examples/node-analyze.js f5d6c3d3   # その局面の全部の手と評
 ```
 
 ```js
-const PralineRev = require('./rev/praline-rev.js');   // ブラウザと同じ API。全部のコア（8まで）で読む
+const PralineRev = require('./rev/praline-rev.js');   // ブラウザと同じ API。性能コアの数のスレッドで読む
 const ai = new PralineRev();                          // （async 関数の中で）
 const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 32 });
 console.log(PralineRev.squareName(r.move), r.score, r.threads);
@@ -127,7 +127,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 |---|---|
 | `base` | `rev/` のファイルのあるフォルダ。ブラウザでは URL、Node ではパス（省略時は `praline-rev.js` のあるフォルダ） |
 | `book` | `false`：定石を使わない |
-| `threads` | `'auto'`（省略時。全部のコア、8まで）か数。`1` は1スレッド。スレッドには共有メモリが必要で、Node では常に使えます。ブラウザではクロスオリジン分離されたページだけです（[スレッド](#スレッド)）。使えないところでは1スレッドになります |
+| `threads` | `'auto'`（省略時。性能コアの数、`PralineRev.perfThreads()`）か、全部のコア（`PralineRev.maxThreads()`）までの数。`1` は1スレッド。スレッドには共有メモリが必要で、Node では常に使えます。ブラウザではクロスオリジン分離されたページだけです（[スレッド](#スレッド)）。使えないところでは1スレッドになります |
 
 | | |
 |---|---|
@@ -138,6 +138,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 | `ai.terminate()` | すぐ止める：Worker を終わらせ、待っている呼び出しは失敗にする。次の呼び出しで新しく起動する（ブラウザではデータはキャッシュから） |
 | `ai.threads` | 使っているスレッド数（`ready()` の後）。スレッドを起動できなかったときは `ai.mtError` にその理由 |
 | `PralineRev.canShare()` | ここでスレッドが使えるか |
+| `PralineRev.maxThreads()`・`PralineRev.perfThreads()` | この端末の全部の論理コア数／探索に向くコア数（Apple のチップでは高効率コアを除く。そこでのスレッドは約3分の1の速さのため。スマホ・タブレットは4まで） |
 | `ai.worker` | 中の `Worker`（主のスレッド。上級者向け） |
 
 `think` の結果には `threads`（読んだスレッド数）と、複数スレッドのときは `helperNodes` も入ります。1つの `PralineRev` への呼び出しは順番に実行されます。同時に2つ考えさせるなら、2つ作ってください（それぞれが重みを持つので、表を含めて約100MBのメモリを使います）。

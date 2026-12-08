@@ -89,7 +89,6 @@ const T = {
 const L = T[(navigator.language || 'en').startsWith('ja') ? 'ja' : 'en'];
 document.documentElement.lang = L === T.ja ? 'ja' : 'en';
 const R = PralineRev, $ = id => document.getElementById(id);
-const CORES = Math.min(navigator.hardwareConcurrency || 1, 8);
 let ai = new R({ base: '../' });
 let board, turn, history, moves, human, busy = false, last = -1, gen = 0;
 
@@ -147,7 +146,7 @@ function humanMove(sq) {
   if (busy || turn !== human || !R.flipsOf(board, turn, sq).length) return;
   apply(sq); step();
 }
-if (R.canShare()) { $('threads').add(new Option(L.auto(CORES), 'auto')); for (let n = 1; n <= Math.max(CORES, 2); n++) $('threads').add(new Option(String(n), n)); }
+if (R.canShare()) { $('threads').add(new Option(L.auto(R.perfThreads()), 'auto')); for (let n = 1; n <= R.maxThreads(); n++) $('threads').add(new Option(String(n), n)); }   // (auto: the performance cores; up to every core)
 else { $('threads').add(new Option(L.one, 1)); $('threads').disabled = true; }
 $('threads').onchange = () => {   // a new engine with that many threads
   gen++; busy = false; ai.terminate();

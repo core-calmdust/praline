@@ -41,7 +41,45 @@
 
   // ------------------------------------------------------------------ the engine in workers
   const NODE = typeof process !== 'undefined' && !!(process.versions && process.versions.node) && typeof window === 'undefined' && typeof importScripts !== 'function';
-  const cores = () => (NODE ? (require('os').availableParallelism ? require('os').availableParallelism() : require('os').cpus().length) : (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1);
+  // the threads this machine has: every logical core the system reports (Node) or the browser reports (navigator.hardwareConcurrency)
+  const maxThreads = () => Math.max(1, NODE ? (require('os').availableParallelism ? require('os').availableParallelism() : require('os').cpus().length) : (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1);
+  // the default ('auto'): the cores worth a search thread — the performance cores, as on the site (shared/mtengine.js perfThreads).
+  // On an Apple chip a thread on an efficiency core runs at about 0.3–0.4 of the speed, and 14 threads on an M4 Pro (10 + 4) were
+  // no faster than 10. A browser tells only the logical cores, so on a Mac the chip's name (WebGL's renderer, "Apple M4 Pro")
+  // gives the efficiency cores; a phone or tablet: at most 4. Node on macOS: the cores of the higher clock in os.cpus(); elsewhere every core.
+  let PERF = 0;
+  function perfThreads() {
+    if (PERF) return PERF;
+    const HC = maxThreads();
+    if (NODE) {
+      const os = require('os');
+      if (os.platform() !== 'darwin' || HC < 4) return (PERF = HC);
+      let e = 0;
+      try { const m = /Apple M(\d+)(?: (Pro|Max|Ultra))?/.exec(os.cpus()[0].model || ''); if (m) e = effCores(+m[1], m[2] || '', HC); } catch (err) {}
+      return (PERF = Math.max(Math.min(HC, 2), HC - e));
+    }
+    const touch = typeof matchMedia === 'function' && !matchMedia('(hover: hover) and (pointer: fine)').matches;
+    if (touch) return (PERF = Math.min(HC, 4));
+    const nav = typeof navigator !== 'undefined' ? navigator : {};
+    const mac = /Mac/.test(nav.platform || '') || /Macintosh/.test(nav.userAgent || '') || (nav.userAgentData && nav.userAgentData.platform === 'macOS');
+    if (!mac || HC < 4) return (PERF = HC);
+    let gpu = '';
+    try {
+      const cv = document.createElement('canvas'), g = cv.getContext('webgl');
+      if (g) { const x = g.getExtension('WEBGL_debug_renderer_info'); gpu = String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER) || ''); const l = g.getExtension('WEBGL_lose_context'); if (l) l.loseContext(); }
+    } catch (err) {}
+    if (/Intel|AMD|Radeon|NVIDIA|GeForce/i.test(gpu)) return (PERF = HC);   // (an Intel Mac: no efficiency cores)
+    const m = /Apple M(\d+)(?: (Pro|Max|Ultra))?/.exec(gpu);
+    const e = m ? effCores(+m[1], m[2] || '', HC) : HC >= 10 ? 4 : Math.floor(HC / 2);   // (an Apple chip not named: the usual 4)
+    return (PERF = Math.max(Math.min(HC, 2), HC - e));
+  }
+  function effCores(gen, tier, HC) {   // an Apple chip's efficiency cores
+    if (!tier) return gen >= 4 ? (HC >= 9 ? 6 : 4) : 4;   // M1–M3: 4 + 4; M4 / M5: 4 + 6, 4 + 4
+    if (tier === 'Ultra') return gen === 1 ? 4 : 8;
+    if (gen === 1) return 2;                               // M1 Pro / Max
+    if (gen === 3 && tier === 'Pro') return 6;             // M3 Pro
+    return 4;                                              // M2 Pro / Max, M3 Max, M4 Pro / Max
+  }
   // can threads share memory here? (Node: always; a browser page: only when it is cross-origin isolated — MANUAL.md "Threads")
   const canShare = () => typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && (NODE || (typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated === true));
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -81,7 +119,7 @@
 
   class PralineRev {
     // options: { base: the folder of these files (browser: a URL; Node: a path, default this file's folder), book: false = no
-    //            opening book, threads: 'auto' (default) | a number — 1 = one thread }
+    //            opening book, threads: 'auto' (default: perfThreads()) | a number up to maxThreads() — 1 = one thread }
     constructor(options) {
       const o = options || {};
       this.base = o.base == null ? '' : String(o.base).replace(/([^/])$/, '$1/');
@@ -96,7 +134,7 @@
     ready() {
       if (this._ready) return this._ready;
       this._ready = (async () => {
-        const n = this.want === 'auto' ? (canShare() ? Math.min(cores(), 8) : 1) : (canShare() ? Math.min(this.want, 64) : 1);
+        const n = !canShare() ? 1 : this.want === 'auto' ? perfThreads() : Math.min(this.want, maxThreads());   // (no more than the machine has)
         const [wz, bk] = await Promise.all([loadBytes(this.base, 'weights.bin.gz'), this.useBook ? loadBytes(this.base, 'book.bin').catch(() => null) : null]);
         this._wz = wz; this._bk = bk;
         if (n > 1) {
@@ -214,7 +252,7 @@
       this.worker = null; this._helpers = []; this._X = null; this._ctl = null; this._cnt = null; this.threads = 0;
     }
   }
-  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, LEVELS: 36, MT_MIN_LEVEL, canShare, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
+  Object.assign(PralineRev, { EMPTY, BLACK, WHITE, LEVELS: 36, MT_MIN_LEVEL, canShare, maxThreads, perfThreads, initialBoard, opponent, flipsOf, legalMoves, play, count, isGameOver, squareName, squareIndex });
   root.PralineRev = PralineRev;
   if (typeof module !== 'undefined' && module.exports) module.exports = PralineRev;
 })(typeof self !== 'undefined' ? self : globalThis);

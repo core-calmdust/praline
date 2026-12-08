@@ -83,7 +83,7 @@ node rev/examples/node-analyze.js f5d6c3d3   # every move of a position with its
 ```
 
 ```js
-const PralineRev = require('./rev/praline-rev.js');   // the same API as in the browser, on all cores (up to 8)
+const PralineRev = require('./rev/praline-rev.js');   // the same API as in the browser, on the performance cores
 const ai = new PralineRev();                          // (inside an async function)
 const r = await ai.think(PralineRev.initialBoard(), PralineRev.BLACK, { level: 32 });
 console.log(PralineRev.squareName(r.move), r.score, r.threads);
@@ -127,7 +127,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 |---|---|
 | `base` | The folder of the `rev/` files: a URL in a browser, a path in Node (default: the folder of `praline-rev.js`) |
 | `book` | `false`: no opening book |
-| `threads` | `'auto'` (default: all cores, up to 8), or a number; `1` = one thread. Threads need shared memory: always there in Node; in a browser only on a cross-origin isolated page ([Threads](#threads)) — elsewhere one thread is used |
+| `threads` | `'auto'` (default: the performance cores, `PralineRev.perfThreads()`), or a number up to every core (`PralineRev.maxThreads()`); `1` = one thread. Threads need shared memory: always there in Node; in a browser only on a cross-origin isolated page ([Threads](#threads)) — elsewhere one thread is used |
 
 | | |
 |---|---|
@@ -138,6 +138,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 | `ai.terminate()` | Stops at once: ends the workers and rejects pending calls. The next call starts new ones (in a browser the data comes from the cache) |
 | `ai.threads` | The threads in use, after `ready()` (`ai.mtError`: why threads could not start, if they could not) |
 | `PralineRev.canShare()` | Whether threads are possible here |
+| `PralineRev.maxThreads()`, `PralineRev.perfThreads()` | Every logical core here; the cores worth a search thread (on an Apple chip the efficiency cores are left out — a thread there runs at about a third of the speed; a phone or tablet: at most 4) |
 | `ai.worker` | The underlying `Worker` (the lead thread), for advanced use |
 
 The result of `think` also has `threads` (how many searched it) and, with threads, `helperNodes`. Calls on one `PralineRev` run one after another. To think about two things at once, make two instances (each holds its own copy of the weights, about 100 MB of memory with its tables).
