@@ -15,6 +15,7 @@
 - [`analyze`](#analyze)
 - [Levels](#levels)
 - [Playing on a clock](#playing-on-a-clock)
+- [PRO settings and pondering](#pro-settings-and-pondering)
 - [Threads](#threads)
 - [Speed and memory](#speed-and-memory)
 - [Building the WebAssembly](#building-the-webassembly)
@@ -40,7 +41,7 @@
 | `weights.bin.gz` | The evaluation network (9.6 MB) |
 | `book.bin` | The opening book |
 | `praline-rev.js` | **The wrapper** (browser and Node.js): the engine in workers behind promises, on several threads where it can, plus the rules of the game in plain JavaScript |
-| `mt-worker.js`, `node-worker.js` | Used by `praline-rev.js`: one thread of the multi-thread search; a Web Worker's API on Node's `worker_threads` |
+| `rev-worker.js`, `mt-worker.js`, `node-worker.js` | Used by `praline-rev.js`: the one-thread worker; one thread of the multi-thread search; a Web Worker's API on Node's `worker_threads` |
 | `coi-sw.js` | A service worker that makes a page cross-origin isolated (needed for threads) on hosts that cannot send the headers |
 | `node.js` | **Synchronous Node.js wrapper** (one thread): loads everything and exposes `think` / `analyze` |
 | `demo/index.html` | A small board to play against the engine — an example of `praline-rev.js` |
@@ -139,6 +140,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 | `ai.threads` | The threads in use, after `ready()` (`ai.mtError`: why threads could not start, if they could not) |
 | `PralineRev.canShare()` | Whether threads are possible here |
 | `PralineRev.maxThreads()`, `PralineRev.perfThreads()` | Every logical core here; the cores worth a search thread (on an Apple chip the efficiency cores are left out — a thread there runs at about a third of the speed; a phone or tablet: at most 4) |
+| `ai.proDefaults(level)`, `ai.proOptions(level, pro)`, `ai.ponder(…)`, `ai.stopPonder()` | [PRO settings and pondering](#pro-settings-and-pondering) |
 | `ai.worker` | The underlying `Worker` (the lead thread), for advanced use |
 
 The result of `think` also has `threads` (how many searched it) and, with threads, `helperNodes`. Calls on one `PralineRev` run one after another. To think about two things at once, make two instances (each holds its own copy of the weights, about 100 MB of memory with its tables).
@@ -235,6 +237,27 @@ const r = await ai.think(board, toMove, { clock: { left: 45000, total: 60000 } }
 | `inc`, `margin` | For a server's Fischer clock: ms added after each move, and ms never to be used (network delay). With either, a move never takes more than what is on the clock less the margin |
 | `cap` | The most one move may take (ms) |
 | `k` | The `ck` of an earlier result on this device (optional; makes the first game's planning better) |
+
+## PRO settings and pondering
+
+The site's **PRO** mode in the wrapper: a level's settings in plain terms, changed as you like. `ai.proDefaults(level)` gives the level's own settings; pass yours (any of the fields; the rest stay the level's) as `pro`:
+
+```js
+const d = ai.proDefaults(28);   // { limit: { depth: 13 }, exact: 20, wld: 22, book: true, variety: 0, threads: 4, ponder: false }
+const r = await ai.think(board, toMove, { level: 28, pro: { limit: { time: 3 }, exact: 24 } });
+```
+
+| `pro` field | |
+|---|---|
+| `limit` | One of `{ time: seconds }`, `{ depth: plies }`, `{ nodes: n }` — the limit of the midgame search per move |
+| `exact`, `wld` | From how many empties the endgame is solved exactly / for win-loss-draw (up to about 30 is practical) |
+| `book` | Play from the opening book |
+| `variety` | `0` none, `1` small, `2` large: picks among moves close to the best (at the level's own value, the level's own randomness) |
+| `threads` | How many threads to use (at most `ai.threads`) |
+
+`ai.proOptions(level, pro)` returns the `think` options it makes (`cfg`, `book` / `noBook`, `variety`), for use elsewhere. Any `think` / `analyze` can also take `threads: n` directly.
+
+**Pondering (先読み)**: `ai.ponder(board, toMove, { level, pro })` — while the human thinks, the threads read the human's position into the shared transposition table, so the engine's next move finds part of the work done. It stops by itself at the next `think` / `analyze` / `clear()`, at `ai.stopPonder()`, or after 3 minutes; its result is not used. Only with threads (on one thread it does nothing). The demo shows it: open PRO, tick "Ponder".
 
 ## Threads
 

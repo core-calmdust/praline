@@ -15,6 +15,7 @@ English manual: [MANUAL.md](MANUAL.md)
 - [`analyze`](#analyze)
 - [レベル](#レベル)
 - [持ち時間で打つ](#持ち時間で打つ)
+- [PRO 設定と先読み](#pro-設定と先読み)
 - [スレッド](#スレッド)
 - [速さとメモリ](#速さとメモリ)
 - [WebAssembly のビルド](#webassembly-のビルド)
@@ -40,7 +41,7 @@ English manual: [MANUAL.md](MANUAL.md)
 | `weights.bin.gz` | 評価のネット（9.6MB） |
 | `book.bin` | 定石 |
 | `praline-rev.js` | **つなぎ**（ブラウザと Node.js 共通）：エンジンを Worker で動かし Promise で返す。使えるところでは複数スレッド。ゲームのルールの関数（素の JavaScript）も入っている |
-| `mt-worker.js`・`node-worker.js` | `praline-rev.js` が使う：複数スレッドの探索の1スレッド分／Node の `worker_threads` の上に Web Worker の API を用意するもの |
+| `rev-worker.js`・`mt-worker.js`・`node-worker.js` | `praline-rev.js` が使う：1スレッドの Worker／複数スレッドの探索の1スレッド分／Node の `worker_threads` の上に Web Worker の API を用意するもの |
 | `coi-sw.js` | ヘッダを送れない配信先で、ページをクロスオリジン分離にする（スレッドに必要）service worker |
 | `node.js` | **Node.js 用の同期のつなぎ**（1スレッド）：全部を読み込んで `think`／`analyze` を出す |
 | `demo/index.html` | エンジンと対局できる簡易の盤。`praline-rev.js` の使い方の例 |
@@ -139,6 +140,7 @@ const ai = new PralineRev({ base: 'rev/', book: true, threads: 'auto' });
 | `ai.threads` | 使っているスレッド数（`ready()` の後）。スレッドを起動できなかったときは `ai.mtError` にその理由 |
 | `PralineRev.canShare()` | ここでスレッドが使えるか |
 | `PralineRev.maxThreads()`・`PralineRev.perfThreads()` | この端末の全部の論理コア数／探索に向くコア数（Apple のチップでは高効率コアを除く。そこでのスレッドは約3分の1の速さのため。スマホ・タブレットは4まで） |
+| `ai.proDefaults(level)`・`ai.proOptions(level, pro)`・`ai.ponder(…)`・`ai.stopPonder()` | [PRO 設定と先読み](#pro-設定と先読み) |
 | `ai.worker` | 中の `Worker`（主のスレッド。上級者向け） |
 
 `think` の結果には `threads`（読んだスレッド数）と、複数スレッドのときは `helperNodes` も入ります。1つの `PralineRev` への呼び出しは順番に実行されます。同時に2つ考えさせるなら、2つ作ってください（それぞれが重みを持つので、表を含めて約100MBのメモリを使います）。
@@ -235,6 +237,27 @@ const r = await ai.think(board, toMove, { clock: { left: 45000, total: 60000 } }
 | `inc`、`margin` | サーバーのフィッシャー方式の時計用：1手ごとに足される時間と、使わずに残す時間（通信の遅れ）。どちらかがあると、1手が「時計の残り − margin」を超えない |
 | `cap` | 1手の上限（ミリ秒） |
 | `k` | この端末での前の結果の `ck`（任意。最初の対局の配分が良くなる） |
+
+## PRO 設定と先読み
+
+サイトの **PRO** と同じものです。レベルの設定をわかりやすい形で出し、好きなように変えられます。`ai.proDefaults(level)` がそのレベルの設定を返します。変えたいもの（どの項目でも。残りはレベルのまま）を `pro` で渡します。
+
+```js
+const d = ai.proDefaults(28);   // { limit: { depth: 13 }, exact: 20, wld: 22, book: true, variety: 0, threads: 4, ponder: false }
+const r = await ai.think(board, toMove, { level: 28, pro: { limit: { time: 3 }, exact: 24 } });
+```
+
+| `pro` の項目 | |
+|---|---|
+| `limit` | `{ time: 秒 }`・`{ depth: 手数 }`・`{ nodes: 局面数 }` のどれか。1手ごとの中盤の読みの上限 |
+| `exact`・`wld` | 空きがいくつから終盤を完全読み／勝敗読みするか（実用は30くらいまで） |
+| `book` | 定石を使う |
+| `variety` | `0` なし・`1` 小・`2` 大：最善に近い手から選ぶ（レベルと同じ値なら、そのレベル本来のばらつき） |
+| `threads` | 使うスレッド数（`ai.threads` まで） |
+
+`ai.proOptions(level, pro)` は、それが作る `think` の指定（`cfg`・`book`／`noBook`・`variety`）を返します。`think`／`analyze` には `threads: n` を直接渡すこともできます。
+
+**先読み**：`ai.ponder(board, toMove, { level, pro })` — 人が考えている間、その局面をスレッドで読んで共有の置換表に入れておき、エンジンの次の手で読みの一部を省けるようにします。次の `think`／`analyze`／`clear()`、`ai.stopPonder()`、または3分で止まり、結果は使いません。複数スレッドのときだけ動きます（1スレッドでは何もしません）。デモでは PRO を開いて「先読み」に印を付けると試せます。
 
 ## スレッド
 

@@ -16,6 +16,7 @@ self.addEventListener('message', function boot(e) {
     importScripts('engine.js');
   } catch (err) { self.postMessage({ type: 'mtready', error: String(err && err.message || err) }); return; }
   const id = m.id, ctl = m.ctl, cnt = m.cnt, R = self.ReversiEngine;
+  self.addEventListener('message', e => { if (e.data && e.data.type === 'levels') self.postMessage({ type: 'levels', levels: R.LEVELS }); });   // (as rev-worker.js)
   if (id > 0) {
     const own = self.onmessage;
     self.onmessage = ev => {

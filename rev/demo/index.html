@@ -40,6 +40,14 @@
   .info { font-size: 13px; color: var(--mute); font-variant-numeric: tabular-nums; }
   .moves { font: 13px/1.6 ui-monospace, Menlo, Consolas, monospace; word-break: break-all; color: var(--mute); max-height: 7.5em; overflow: auto; }
   footer { grid-column: 1 / -1; font-size: 12px; color: var(--mute); }
+  details.pro { border-top: 1px solid #e6dfd2; padding-top: 10px; }
+  details.pro summary { cursor: pointer; font-weight: 600; font-size: 13px; letter-spacing: .06em; color: var(--ink); }
+  details.pro .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  details.pro .wide { grid-column: 1 / -1; }
+  details.pro input[type=number] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid #cfc8bb; width: 100%; }
+  details.pro .chk { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; align-self: end; min-height: 36px; }
+  details.pro .lim { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  details.pro .note { font-size: 12px; color: var(--mute); }
 </style>
 </head>
 <body>
@@ -53,6 +61,20 @@
     <label><span id="lLevel"></span><select id="level"></select></label>
     <label><span id="lSide"></span><select id="side"></select></label>
     <label><span id="lThreads"></span><select id="threads"></select></label>
+    <details class="pro" id="pro">
+      <summary>PRO</summary>
+      <div class="grid">
+        <label class="chk wide"><input type="checkbox" id="proOn"> <span id="lProOn"></span></label>
+        <label class="wide"><span id="lLimit"></span><span class="lim"><select id="limK"></select><input type="number" id="limV" step="any" min="0"></span></label>
+        <label><span id="lExact"></span><input type="number" id="exact" min="0" max="34"></label>
+        <label><span id="lWld"></span><input type="number" id="wld" min="0" max="36"></label>
+        <label><span id="lVar"></span><select id="variety"></select></label>
+        <label class="chk"><input type="checkbox" id="book"> <span id="lBook"></span></label>
+        <label class="chk wide"><input type="checkbox" id="ponder"> <span id="lPonder"></span></label>
+        <div class="row wide"><button id="proReset"></button></div>
+        <div class="note wide" id="proNote"></div>
+      </div>
+    </details>
     <div class="row"><button class="primary" id="new"></button><button id="undo"></button></div>
     <div class="moves" id="moves"></div>
   </div>
@@ -78,13 +100,19 @@ const T = {
     over: (b, w) => b > w ? `Black wins ${b}–${w}.` : w > b ? `White wins ${w}–${b}.` : `Draw ${b}–${w}.`, eval: (s, c) => `Evaluation for ${c}: ${s > 0 ? '+' : ''}${s.toFixed(1)} discs`,
     detail: r => r.book ? 'from the opening book' : `${r.exact ? 'exact, ' : ''}depth ${r.depth}, ${(r.nodes / 1e6).toFixed(2)}M nodes, ${(r.ms / 1000).toFixed(2)} s`,
     lv: n => `Lv.${n}` + (n <= 12 ? ' (gentle)' : n <= 20 ? '' : n <= 28 ? ' (strong)' : n < 36 ? ' (expert, slow)' : ' (strongest, ~18 s/move)'),
-    foot: 'Praline REV — Apache License 2.0. Click a dotted square to move.', fail: 'The engine could not start: ' },
+    foot: 'Praline REV — Apache License 2.0. Click a dotted square to move.', fail: 'The engine could not start: ',
+    proOn: 'Use these settings instead of the level', limit: 'Limit per move', kT: 'Time (s)', kD: 'Depth', kN: 'Nodes', exact: 'Exact solve (empties)', wld: 'Win/loss solve (empties)',
+    vr: 'Variety', v0: 'None', v1: 'Small', v2: 'Large', book: 'Opening book', ponder: 'Ponder (read on during your turn; needs 2+ threads)', reset: 'Back to the level’s settings',
+    note: 'The level’s own settings are filled in; changing the level fills in its settings again.', pondering: ' (the AI reads on meanwhile)' },
   ja: { sub: 'リバーシ思考エンジン — 簡易の盤', level: 'AI の強さ', side: 'あなたの手番', threads: 'スレッド数', auto: n => `自動（${n}）`, one: '1（このページでは共有メモリが使えません）', thr: n => n > 1 ? `・${n} スレッド` : '', black: '黒（先手）', white: '白（後手）', watch: '観戦（AI どうし）', newg: '新しい対局', undo: '待った',
     loading: 'エンジンを読み込み中（約10MB）…', yours: 'あなたの番です。', thinking: '考え中…', pass: c => `${c}は打てる場所がないのでパスです。`, b: '黒', w: '白',
     over: (b, w) => b > w ? `黒の勝ち ${b}–${w}` : w > b ? `白の勝ち ${w}–${b}` : `引き分け ${b}–${w}`, eval: (s, c) => `${c}から見た評価：${s > 0 ? '+' : ''}${s.toFixed(1)} 石`,
     detail: r => r.book ? '定石から' : `${r.exact ? '完全読み・' : ''}深さ ${r.depth}・${(r.nodes / 1e6).toFixed(2)}M 局面・${(r.ms / 1000).toFixed(2)} 秒`,
     lv: n => `Lv.${n}` + (n <= 12 ? '（やさしい）' : n <= 20 ? '' : n <= 28 ? '（強い）' : n < 36 ? '（上級・時間がかかる）' : '（最強・1手 約18秒）'),
-    foot: 'Praline REV — Apache License 2.0。点のあるマスをクリックして打ちます。', fail: 'エンジンを起動できませんでした：' },
+    foot: 'Praline REV — Apache License 2.0。点のあるマスをクリックして打ちます。', fail: 'エンジンを起動できませんでした：',
+    proOn: 'レベルの代わりにこの設定で考える', limit: '1手の上限', kT: '時間（秒）', kD: '深さ', kN: '局面数', exact: '完全読み（空き）', wld: '勝敗読み（空き）',
+    vr: 'ばらつき', v0: 'なし', v1: '小', v2: '大', book: '定石', ponder: '先読み（あなたの番にも読む。2スレッド以上）', reset: 'レベルの設定に戻す',
+    note: '選んでいるレベルの設定が入ります。レベルを変えると、そのレベルの設定に入れ直します。', pondering: '（AI は先読み中）' },
 };
 const L = T[(navigator.language || 'en').startsWith('ja') ? 'ja' : 'en'];
 document.documentElement.lang = L === T.ja ? 'ja' : 'en';
@@ -92,6 +120,9 @@ const R = PralineRev, $ = id => document.getElementById(id);
 let ai = new R({ base: '../' });
 let board, turn, history, moves, human, busy = false, last = -1, gen = 0;
 
+[['lProOn', 'proOn'], ['lLimit', 'limit'], ['lExact', 'exact'], ['lWld', 'wld'], ['lVar', 'vr'], ['lBook', 'book'], ['lPonder', 'ponder'], ['proReset', 'reset'], ['proNote', 'note']].forEach(([id, k]) => { $(id).textContent = L[k]; });
+[['time', L.kT], ['depth', L.kD], ['nodes', L.kN]].forEach(([v, t]) => $('limK').add(new Option(t, v)));
+[0, 1, 2].forEach(v => $('variety').add(new Option(L['v' + v], v)));
 $('sub').textContent = L.sub; $('lLevel').textContent = L.level; $('lSide').textContent = L.side; $('lThreads').textContent = L.threads; $('new').textContent = L.newg; $('undo').textContent = L.undo; $('foot').textContent = L.foot;
 for (let n = 1; n <= R.LEVELS; n++) $('level').add(new Option(L.lv(n), n, false, n === 20));
 [[R.BLACK, L.black], [R.WHITE, L.white], [0, L.watch]].forEach(([v, t]) => $('side').add(new Option(t, v)));
@@ -128,14 +159,18 @@ function apply(sq) { history.push({ board, turn, last, moves: moves.slice() }); 
 function step(note) {   // whose move now: passes, the end of the game, or the AI
   if (R.isGameOver(board)) { const n = R.count(board); return render((note ? note + ' ' : '') + L.over(n.black, n.white)); }
   if (!R.legalMoves(board, turn).length) { const p = L.pass(name(turn)); turn = R.opponent(turn); return step(p); }
-  if (turn === human) return render((note ? note + ' ' : '') + L.yours);
+  if (turn === human) {
+    const pd = $('proOn').checked && $('ponder').checked && ai.threads > 1;
+    if (pd) ai.ponder(board, turn, proOpts());   // (stopped by the next think, 待った, a new game)
+    return render((note ? note + ' ' : '') + L.yours + (pd ? L.pondering : ''));
+  }
   aiMove(note);
 }
 async function aiMove(note) {
   busy = true; render((note ? note + ' ' : '') + L.thinking);
   const g = gen, me = turn;
   try {
-    const r = await ai.think(board, turn, { level: +$('level').value });
+    const r = await ai.think(board, turn, proOpts());
     if (g !== gen) return;   // a new game was started meanwhile
     busy = false;
     $('info').textContent = `${L.eval(r.score, name(me))} · ${L.detail(r)}${r.book ? '' : L.thr(r.threads)}`;
@@ -151,18 +186,36 @@ else { $('threads').add(new Option(L.one, 1)); $('threads').disabled = true; }
 $('threads').onchange = () => {   // a new engine with that many threads
   gen++; busy = false; ai.terminate();
   const v = $('threads').value; ai = new R({ base: '../', threads: v === 'auto' ? 'auto' : +v });
-  render(L.loading); ai.ready().then(newGame, e => render(L.fail + e.message));
+  render(L.loading); ai.ready().then(() => { proFill(); newGame(); }, e => render(L.fail + e.message));
 };
+// ---- PRO: the site's PRO settings (praline-rev.js proDefaults / proOptions)
+function proFill() {   // the level's own settings into the panel
+  $('ponder').disabled = !(ai.threads > 1);
+  const d = ai.proDefaults(+$('level').value), k = d.limit.time != null ? 'time' : d.limit.nodes != null ? 'nodes' : 'depth';
+  $('limK').value = k; $('limV').value = d.limit[k]; $('exact').value = d.exact; $('wld').value = d.wld; $('variety').value = d.variety; $('book').checked = d.book;
+}
+function proOpts() {
+  const level = +$('level').value;
+  if (!$('proOn').checked) return { level };
+  const k = $('limK').value, v = Math.max(0, +$('limV').value || 0);
+  return { level, pro: { limit: { [k]: k === 'time' ? Math.max(0.05, v) : Math.max(1, Math.round(v)) }, exact: +$('exact').value || 0, wld: +$('wld').value || 0,
+    variety: +$('variety').value, book: $('book').checked } };
+}
+$('limK').onchange = () => { $('limV').value = { time: 3, depth: 16, nodes: 5000000 }[$('limK').value]; };
+$('level').onchange = () => proFill();
+$('proReset').onclick = () => proFill();
+$('ponder').onchange = $('proOn').onchange = () => { if (!busy && turn === human && !R.isGameOver(board)) { ai.stopPonder(); step(); } };
 $('new').onclick = newGame;
 $('side').onchange = newGame;
 $('undo').onclick = () => {   // back to the last position where it was your move
   if (busy) return;
+  ai.stopPonder();
   while (history.length) { const h = history.pop(); board = h.board; turn = h.turn; last = h.last; moves = h.moves; if (turn === human) break; }
   $('info').textContent = ''; render(L.yours);
 };
 board = R.initialBoard(); turn = R.BLACK; history = []; moves = []; human = R.BLACK;
 render(L.loading);
-ai.ready().then(newGame, e => render(L.fail + e.message));
+ai.ready().then(() => { proFill(); newGame(); }, e => render(L.fail + e.message));
 </script>
 </body>
 </html>

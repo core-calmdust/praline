@@ -143,13 +143,14 @@
         }
         if (!this.worker) await this._startOne();
         this._wz = null;
+        this.levels = (await ask(this.worker, { type: 'levels' }, 'levels')).levels;   // (the PRO settings' defaults)
       })();
       this._ready.catch(() => { this._ready = null; });
       return this._ready;
     }
     _weightsMsg() { return { type: 'weights', gz: new Blob([this._wz]), nphase: 60 }; }
     async _startOne() {
-      const w = startWorker(this.base, 'engine.js');
+      const w = startWorker(this.base, 'rev-worker.js');
       this._listen(w); this.worker = w;
       const d = await ask(w, this._weightsMsg(), 'weightsLoaded');
       if (d.failed) throw new Error('weights: ' + d.failed);
@@ -198,15 +199,20 @@
       };
       w.onerror = ev => { const e = new Error(ev && ev.message || 'engine error'); for (const j of this._jobs.values()) j.reject(e); this._jobs.clear(); };
     }
-    _send(type, board, toMove, opts, onProgress) {
+    _send(type, board, toMove, opts, onProgress, ponder) {
+      if (!ponder) this.stopPonder();   // (the threads go to this job: pondering stops, what it read stays in the shared table)
       const run = () => this.ready().then(() => new Promise((res0, rej0) => {
         const w = this.worker; if (!w) { rej0(new Error('terminated')); return; }
+        if (ponder && ponder !== this._pg) { res0(null); return; }   // (a ponder stopped before it started)
         const all = [w].concat(this._helpers), hold = on => all.forEach(x => x.hold && x.hold(on));   // (Node: keep the program alive while the job runs)
         hold(true);
         const resolve = v => { hold(false); res0(v); }, reject = e => { hold(false); rej0(e); };
         const id = ++this._id, o = Object.assign({}, opts);
-        const useMT = this._helpers.length > 0 && (type === 'analyze' || o.clock || o.cfg || o.time != null || (o.level || 0) >= MT_MIN_LEVEL);
-        const hs = useMT ? this._helpers : [], t0 = now();
+        if (o.pro) { const q = this.proOptions(o.level, o.pro); delete o.pro; Object.assign(o, q.opts); if (o.threads == null) o.threads = q.threads; }
+        const nt = o.threads == null ? 1 + this._helpers.length : Math.max(1, Math.floor(+o.threads) || 1); delete o.threads;
+        const useMT = this._helpers.length > 0 && nt > 1 && (type === 'analyze' || o.clock || o.cfg || o.time != null || (o.level || 0) >= MT_MIN_LEVEL);
+        const hs = useMT ? this._helpers.slice(0, nt - 1) : [], t0 = now();
+        this._cur = { id, ponder: !!ponder };
         let left = hs.length, hNodes = 0, hDone = Promise.resolve();
         if (useMT) {
           const X = this._X, ctl = this._ctl;
@@ -219,6 +225,7 @@
         }
         const done = async m => {
           const { type: _t, id: _i, ...r } = m;
+          if (this._cur && this._cur.id === id) this._cur = null;
           if (useMT) {
             Atomics.store(this._ctl, 0, 1); this._X.mt_stop(1);   // every thread stops
             let tm; await Promise.race([hDone, new Promise(z => { tm = setTimeout(z, 8000); })]); clearTimeout(tm);
@@ -234,11 +241,47 @@
       this._chain = p.catch(() => {});
       return p;
     }
-    // the engine's move: { move, score, depth, nodes, ms, threads, exact?, book? } — opts: { level: 1-36 } or { time: ms } or { clock: {…} } (MANUAL.md)
+    // ---- PRO: the site's PRO settings for a level (MANUAL.md "PRO settings")
+    // the level's own settings in PRO's terms: { limit: { time: s } | { depth }, exact, wld, book, variety: 0-2, threads, ponder: false }
+    proDefaults(level) {
+      const L = (this.levels && this.levels[level]) || (this.levels && this.levels[15]) || {};
+      return { limit: L.time && L.depth >= 60 ? { time: L.time / 1000 } : { depth: L.depth || 10 }, exact: L.exact || 0, wld: L.wld || 0,
+        book: !!L.mpc, variety: !L.noise ? 0 : L.noise >= 400 ? 2 : 1, threads: MT_CFG[level] ? 1 + this._helpers.length : 1, ponder: false };
+    }
+    // PRO settings (any of proDefaults' fields; the rest: the level's) → { opts: think's options, threads, ponder } (as the site's proCfg)
+    proOptions(level, pro) {
+      level = level || 22;
+      const D = this.proDefaults(level), e = Object.assign({}, D, pro || {}), L = (this.levels && this.levels[level]) || {};
+      const lim = e.limit || D.limit, c = { depth: 60, exact: e.exact | 0, mpc: L.mpc ? 1 : 0 }, o = { cfg: c };
+      if (e.wld > e.exact) c.wld = e.wld | 0;
+      if (lim.depth != null) c.depth = lim.depth | 0; else if (lim.nodes != null) c.nodes = Math.round(lim.nodes); else c.time = Math.max(10, Math.round((lim.time || 1) * 1000));
+      if (c.time && c.time === L.time && L.max) { c.max = L.max; c.use = L.use; }   // (the level's own time: its hard limit and time use too)
+      if (e.variety && e.variety === D.variety && L.noise) { c.noise = L.noise; if (L.rnd) c.rnd = L.rnd; if (L.greedy) c.greedy = L.greedy; c.depth = lim.depth != null ? lim.depth | 0 : L.depth; }   // (the level's own randomness and slips)
+      else if (e.variety) { o.variety = true; o.varietyMargin = e.variety === 1 ? 150 : 400; }
+      if (e.book) o.book = true; else o.noBook = true;
+      return { opts: o, threads: Math.max(1, e.threads | 0 || 1), ponder: !!e.ponder };
+    }
+    // 先読み (ponder): while the other side thinks, the threads read this position (the side to move = the other side) into the
+    // shared transposition table, so the engine's next move finds the work done. Stops by itself at the next think / analyze /
+    // clear, at stopPonder(), or after 3 minutes. Only with threads (on one thread it does nothing). opts: { level, pro }
+    ponder(board, toMove, opts) {
+      if (!this._helpers.length) return Promise.resolve(null);
+      const o = opts || {}, q = this.proOptions(o.level, o.pro), cfg = Object.assign({}, q.opts.cfg, { depth: 60, time: 180000 });
+      ['nodes', 'max', 'use', 'noise', 'rnd', 'greedy'].forEach(k => delete cfg[k]);
+      this.stopPonder();
+      return this._send('think', board, toMove, { level: o.level || 22, cfg, noBook: true, threads: q.threads }, null, ++this._pg).then(() => null, () => null);
+    }
+    stopPonder() {   // (the result of a stopped ponder is not used: the threads stop at once)
+      this._pg = (this._pg || 0) + 1;
+      const c = this._cur;
+      if (c && c.ponder && this._ctl) { Atomics.store(this._ctl, 0, 1); this._X.mt_stop(1); }
+    }
+    // the engine's move: { move, score, depth, nodes, ms, threads, exact?, book? } — opts: { level: 1-36 } or { time: ms } or { clock: {…} },
+    // pro: { … } (PRO settings), threads: n (at most this many of the threads; MANUAL.md)
     think(board, toMove, opts, onProgress) { return this._send('think', board, toMove, Object.assign({ level: 22 }, opts), onProgress); }
     // every legal move with its value (in the engine's order; sort by score): [{ move, score, depth?, exact?, book?, pv? }] — opts: { time: ms, exact: empties, pv: n }
     analyze(board, toMove, opts, onProgress) { return this._send('analyze', board, toMove, Object.assign({ time: 1500 }, opts), onProgress); }
-    clear() { if (this.worker) this.worker.postMessage({ type: 'clear' }); }   // forget the transposition table (e.g. at a new game; it is shared by the threads)
+    clear() { this.stopPonder(); if (this.worker) this.worker.postMessage({ type: 'clear' }); }   // forget the transposition table (e.g. at a new game; it is shared by the threads)
     // stops at once: the workers are ended (pending promises are rejected); the next call starts new ones and loads the data again.
     // In Node, call it when the program is done with the engine.
     terminate() {
